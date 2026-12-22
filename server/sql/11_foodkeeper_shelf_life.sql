@@ -1,0 +1,30 @@
+-- Shelf-life defaults checked against USDA FoodKeeper (FSIS data v128, 2018; the foodsafety.gov FoodKeeper app).
+-- Method: server/scripts/foodkeeper_compare.py maps 354 of FoodKeeper's 661 products to our categories and takes,
+-- per category, the median of USDA's "use within" limit from the date of purchase, in the column for the
+-- category's default storage (fridge / freezer / pantry). Merge rule: keep our value unless it is longer
+-- than USDA's; Malaysian heat and humidity only shorten shelf life, never lengthen it.
+--
+-- category    storage  ours  FoodKeeper (n products, median days)  merged
+-- dairy       fridge      7   28 · 14     7
+-- eggs        fridge     21    1 · 35    21
+-- meat        fridge      3   49 · 5      3
+-- poultry     fridge      2   15 · 2      2
+-- seafood     fridge      2   12 · 3      2
+-- bakery      shelves     4    8 · 7      4
+-- fruits      boxes       7   13 · 5      5   <- only change
+-- vegetables  fridge      5   63 · 10     5
+-- frozen      freezer    90   25 · 365   90
+-- dry_canned  shelves   365    5 · 548  365
+-- noodles     shelves   180    2 · 730  180
+-- cooking     shelves   365   11 · 730  365
+-- baking      shelves   365   29 · 365  365
+-- dry_goods   shelves   365   24 · 365  365
+-- beverages   shelves   180   16 · 548  180
+-- snacks      shelves    90   23 · 152   90
+-- condiments  shelves   180   30 · 365  180
+-- other       fridge     14   no match   14
+--
+-- Run once in the Supabase SQL Editor. New setups get the same value from 05_seed.sql.
+-- Only affects items added from now on; existing items keep their expiry dates.
+
+update public.category_shelf_life set default_days = 5 where category = 'fruits';

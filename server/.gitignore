@@ -1,0 +1,5 @@
+node_modules
+dist
+.env
+scan_timings.jsonl
+gcp-key.json

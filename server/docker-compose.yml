@@ -1,0 +1,25 @@
+services:
+  api:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    # Vertex AI credentials: the key stays out of the image and is mounted read-only
+    environment:
+      GOOGLE_APPLICATION_CREDENTIALS: /app/gcp-key.json
+    volumes:
+      - ./gcp-key.json:/app/gcp-key.json:ro
+    healthcheck:
+      test: ["CMD", "node", "-e",
+        "fetch('http://localhost:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # No ports: on the api service on purpose; only the tunnel can reach it.
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    env_file: .env                          # reads TUNNEL_TOKEN; some NAS UIs skip ${} substitution
+    depends_on:
+      - api
