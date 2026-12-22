@@ -45,6 +45,14 @@ Future<FakeReceiptRepository> pumpReview(WidgetTester t, FakeSpeech speech,
 
 Future<void> tapMic(WidgetTester t) async {
   await t.tap(find.bySemanticsLabel('Speak expiry dates'));
+  await quiet(t);
+}
+
+/// Five seconds with no new words ends listening.
+Future<void> quiet(WidgetTester t) async {
+  await t.pump();
+  await t.pump(const Duration(seconds: 5));
+  await t.pump(const Duration(seconds: 1));
   await t.pumpAndSettle();
 }
 
@@ -55,7 +63,7 @@ void main() {
     await tapMic(t);
     expect(find.text('Say your expiry dates'), findsOneWidget);
     await t.tap(find.text('Allow microphone'));
-    await t.pumpAndSettle();
+    await quiet(t);
     expect(repo.heard, 'milk 9 January 2099, bread freezer, bananas four days');
     expect(find.text('Review changes'), findsOneWidget);
     expect(find.text('Dutch Lady Milk 1L'), findsWidgets);
@@ -95,8 +103,51 @@ void main() {
     expect(find.text('No dates heard'), findsOneWidget);
     expect(find.textContaining('umm the milk'), findsOneWidget);
     await t.tap(find.text('Try again'));
-    await t.pumpAndSettle();
-    expect(speech.listens, 2);
+    await quiet(t);
+    expect(speech.listens, greaterThan(2)); // first round took two sessions
+  });
+
+  testWidgets('speak again shows only the new words but keeps earlier changes', (t) async {
+    final speech = FakeSpeech('milk, bread freezer');
+    final repo = await pumpReview(t, speech, introSeen: true);
+    await tapMic(t);
+    speech.words = 'eggs three weeks';
+    await t.tap(find.text('Speak again'));
+    await quiet(t);
+    expect(repo.heard, 'milk, bread freezer, eggs three weeks');
+    expect(find.text('From “eggs three weeks”'), findsOneWidget);
+    expect(find.textContaining('milk, bread'), findsNothing);
+  });
+
+  testWidgets('silence stops listening and says nothing was heard', (t) async {
+    await pumpReview(t, FakeSpeech(''), introSeen: true);
+    await tapMic(t);
+    expect(find.textContaining("didn't hear anything"), findsOneWidget);
+  });
+
+  testWidgets('a second try with no date shows only the new words', (t) async {
+    final speech = FakeSpeech('umm the milk');
+    await pumpReview(t, speech, introSeen: true, matches: null);
+    await tapMic(t);
+    speech.words = 'lemon';
+    await t.tap(find.text('Try again'));
+    await quiet(t);
+    expect(find.textContaining('We heard “lemon”'), findsOneWidget);
+    expect(find.textContaining('umm'), findsNothing);
+  });
+
+  testWidgets('a short pause keeps listening; Stop ends it', (t) async {
+    final speech = FakeSpeech('milk Friday');
+    final repo = await pumpReview(t, speech, introSeen: true);
+    await t.tap(find.bySemanticsLabel('Speak expiry dates'));
+    await t.pump();
+    await t.pump(const Duration(seconds: 2)); // the phone ended a session; still listening
+    expect(find.text('Listening…'), findsOneWidget);
+    expect(speech.listens, 2); // started listening again
+    await t.tap(find.text('Stop'));
+    await quiet(t);
+    expect(repo.heard, 'milk Friday');
+    expect(find.text('Review changes'), findsOneWidget);
   });
 
   testWidgets('a refused microphone says how to turn it on', (t) async {

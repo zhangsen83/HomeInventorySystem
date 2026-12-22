@@ -58,12 +58,19 @@ class _VoiceSheetState extends State<_VoiceSheet> {
   late _Stage _stage = widget.introSeen ? _Stage.listening : _Stage.intro;
   bool _ready = false;
   String _before = ''; // words from earlier rounds ("Speak again" adds to them)
-  String _words = ''; // this round, partial until done
-  double _level = 0;
+  // iPhones end listening on their own after a short pause, so one round is several sessions.
+  String _heard = ''; // this round's finished sessions
+  String _seg = ''; // the current session, partial until done
+  int _segId = 0;
+  Timer? _quiet; // runs out after 5 s with no new words: the user is done
+  bool _stopping = false;
+  final _levels = List<double>.filled(15, 0, growable: true); // newest last, 0..1
+  double _lo = double.infinity, _hi = double.negativeInfinity;
   bool _finishing = false;
   String? _problem; // why nothing could be matched
   List<ExpiryChange> _changes = [];
 
+  String get _words => [_heard, _seg].where((s) => s.trim().isNotEmpty).join(' ');
   String get _transcript => [_before, _words].where((s) => s.trim().isNotEmpty).join(', ');
   DateTime get _today => DateUtils.dateOnly(DateTime.now());
 
@@ -75,6 +82,7 @@ class _VoiceSheetState extends State<_VoiceSheet> {
 
   @override
   void dispose() {
+    _quiet?.cancel();
     widget.speech.stop();
     super.dispose();
   }
@@ -99,20 +107,56 @@ class _VoiceSheetState extends State<_VoiceSheet> {
       }
     }
     _finishing = false;
-    _words = '';
+    _stopping = false;
+    _heard = '';
+    _heardMore();
+    await _session();
+  }
+
+  void _heardMore() {
+    _quiet?.cancel();
+    _quiet = Timer(const Duration(seconds: 5), _stop);
+  }
+
+  Future<void> _session() async {
+    final id = ++_segId;
+    _seg = '';
     await widget.speech.listen(
       onWords: (w, done) {
-        if (!mounted) return;
-        setState(() => _words = w);
-        if (done) _finish();
+        if (!mounted || id != _segId) return;
+        if (w.trim().isNotEmpty && w != _seg) _heardMore();
+        setState(() => _seg = w);
       },
+      onDone: () => _sessionEnded(id),
       onLevel: (l) {
-        if (mounted) setState(() => _level = l);
+        if (!mounted) return;
+        // Android sends about -2..10 dB, iOS about -60..0 dBFS: scale to what this phone has sent.
+        _lo = math.min(_lo, l);
+        _hi = math.max(_hi, l);
+        final v = ((l - _lo) / math.max(_hi - _lo, 8)).clamp(0.0, 1.0);
+        setState(() => _levels
+          ..removeAt(0)
+          ..add(v));
       },
     );
   }
 
+  // The phone stopped listening: carry on after a breath, end after Stop or 5 quiet seconds.
+  void _sessionEnded(int id) {
+    if (!mounted || id != _segId || _stage != _Stage.listening) return;
+    _heard = _words;
+    _seg = '';
+    if (_stopping || !(_quiet?.isActive ?? false)) {
+      _finish();
+    } else {
+      _session();
+    }
+  }
+
   Future<void> _stop() async {
+    if (_stopping) return;
+    _stopping = true;
+    _quiet?.cancel();
     await widget.speech.stop();
     // Some phones send no final result after stop(); go on with what was heard.
     Timer(const Duration(milliseconds: 800), _finish);
@@ -121,8 +165,10 @@ class _VoiceSheetState extends State<_VoiceSheet> {
   Future<void> _finish() async {
     if (_finishing || !mounted || _stage != _Stage.listening) return;
     _finishing = true;
+    _quiet?.cancel();
+    _segId++; // ignore anything a session still sends
     final text = _transcript.trim();
-    if (text.isEmpty) {
+    if (_words.trim().isEmpty) {
       setState(() {
         _problem = "We didn't hear anything. Say the item, then when it expires, like “milk Friday”.";
         _stage = _Stage.nothing;
@@ -139,12 +185,13 @@ class _VoiceSheetState extends State<_VoiceSheet> {
         if (c.lineId == null) c.accepted = false;
       }
       setState(() {
-        _changes = found;
-        _before = text;
         if (found.isEmpty) {
-          _problem = 'We heard “$text”, but no date. Say the item, then when it expires, like “milk Friday”.';
+          // Drop words that gave nothing, so the next try isn't mixed with them.
+          _problem = 'We heard “$_words”, but no date. Say the item, then when it expires, like “milk Friday”.';
           _stage = _Stage.nothing;
         } else {
+          _changes = found;
+          _before = text;
           _stage = _Stage.review;
         }
       });
@@ -276,11 +323,11 @@ class _VoiceSheetState extends State<_VoiceSheet> {
             ],
           ),
         ),
-        SizedBox(height: 72, child: Center(child: _Wave(level: matching ? null : _level))),
+        SizedBox(height: 72, child: Center(child: _Wave(levels: matching ? null : _levels))),
         Text(
-          _transcript.isEmpty ? 'Say the item, then when it expires' : '“$_transcript”',
+          _words.isEmpty ? 'Say the item, then when it expires' : '“$_words”',
           style: AppText.titleM.copyWith(
-            color: _transcript.isEmpty ? AppColors.textSecondary : AppColors.text,
+            color: _words.isEmpty ? AppColors.textSecondary : AppColors.text,
           ),
         ),
         const SizedBox(height: 16),
@@ -339,8 +386,10 @@ class _VoiceSheetState extends State<_VoiceSheet> {
         children: [
           _header('Review changes'),
           const SizedBox(height: 8),
-          Text('From “$_before”', style: AppText.bodyS.copyWith(color: AppColors.textSecondary)),
-          const SizedBox(height: 12),
+          if (_words.isNotEmpty) ...[
+            Text('From “$_words”', style: AppText.bodyS.copyWith(color: AppColors.textSecondary)),
+            const SizedBox(height: 12),
+          ],
           Flexible(
             child: ListView(
               shrinkWrap: true,
@@ -472,7 +521,7 @@ class _VoiceSheetState extends State<_VoiceSheet> {
         : 'Not on this receipt';
     return Container(
       margin: const EdgeInsets.only(top: 8),
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 6),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
       decoration: BoxDecoration(
         color: passed ? AppColors.soonBg : AppColors.card,
         borderRadius: BorderRadius.circular(16),
@@ -485,19 +534,21 @@ class _VoiceSheetState extends State<_VoiceSheet> {
           const SizedBox(height: 2),
           Text(_value(c), style: AppText.bodyM),
           Text(why, style: AppText.bodyS.copyWith(color: AppColors.textSecondary)),
+          const SizedBox(height: 8),
           Wrap(
-            spacing: 4,
+            spacing: 8,
+            runSpacing: 8,
             children: [
               if (passed) ...[
-                TextButton(
+                _choice(
                   onPressed: () => setState(() => c.accepted = true),
                   child: const Text('Keep date'),
                 ),
-                TextButton(onPressed: () => _pickDate(c), child: const Text('Change')),
+                _choice(onPressed: () => _pickDate(c), child: const Text('Change')),
               ] else if (c.candidates.length > 1)
                 for (final id in c.candidates)
                   if (_line(id) != null)
-                    TextButton(
+                    _choice(
                       onPressed: () => setState(() {
                         c.lineId = id;
                         c.accepted = c.date == null || !c.date!.isBefore(_today);
@@ -507,13 +558,24 @@ class _VoiceSheetState extends State<_VoiceSheet> {
                   else
                     const SizedBox.shrink()
               else
-                TextButton(onPressed: () => _chooseLine(c), child: const Text('Choose item')),
+                _choice(onPressed: () => _chooseLine(c), child: const Text('Choose item')),
             ],
           ),
         ],
       ),
     );
   }
+
+  // Outlined so the fixes read as buttons, not plain text.
+  Widget _choice({required VoidCallback onPressed, required Widget child}) => OutlinedButton(
+    style: OutlinedButton.styleFrom(
+      foregroundColor: AppColors.accent,
+      side: const BorderSide(color: AppColors.accent),
+      visualDensity: VisualDensity.compact,
+    ),
+    onPressed: onPressed,
+    child: child,
+  );
 
   Future<void> _pickDate(ExpiryChange c) async {
     final d = await showDatePicker(
@@ -556,32 +618,26 @@ class _VoiceSheetState extends State<_VoiceSheet> {
   }
 }
 
-/// Sound bars: follow the voice level while listening, flat while matching ([level] null).
+/// Sound bars: the last few mic levels scrolling right to left, flat while matching ([levels] null).
 class _Wave extends StatelessWidget {
-  const _Wave({required this.level});
-  final double? level;
-
-  static const _shape = [.2, .35, .55, .3, .75, 1.0, .65, .4, .9, .55, .28, .5, .75, .35, .2];
+  const _Wave({required this.levels});
+  final List<double>? levels;
 
   @override
-  Widget build(BuildContext context) {
-    // speech_to_text reports roughly -2..10 dB; map to 0.25..1.
-    final l = level == null ? 0.0 : ((level! + 2) / 12).clamp(0.0, 1.0);
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        for (final s in _shape)
-          AnimatedContainer(
-            duration: const Duration(milliseconds: 120),
-            width: 4,
-            height: level == null ? 6 : math.max(6, 56 * s * (.25 + .75 * l)),
-            margin: const EdgeInsets.symmetric(horizontal: 2.5),
-            decoration: BoxDecoration(
-              color: level == null ? AppColors.border : AppColors.accent,
-              borderRadius: BorderRadius.circular(2),
-            ),
+  Widget build(BuildContext context) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      for (var i = 0; i < 15; i++)
+        AnimatedContainer(
+          duration: const Duration(milliseconds: 80),
+          width: 4,
+          height: levels == null ? 6 : math.max(6, 56 * levels![i]),
+          margin: const EdgeInsets.symmetric(horizontal: 2.5),
+          decoration: BoxDecoration(
+            color: levels == null ? AppColors.border : AppColors.accent,
+            borderRadius: BorderRadius.circular(2),
           ),
-      ],
-    );
-  }
+        ),
+    ],
+  );
 }
